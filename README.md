@@ -1,37 +1,39 @@
 # qdrant-http-client
 
-Lightweight **HTTP-only** client for the [Qdrant](https://qdrant.tech) vector search engine.
+一个只使用 HTTP REST API 的 Qdrant Python 客户端。
 
-An HTTP data-plane client for Qdrant with the familiar `QdrantClient` /
-`AsyncQdrantClient` interface and Pydantic models. It intentionally focuses on
-collections, points, aliases, snapshots and search data operations; it is not
-a complete replacement for every helper in `qdrant-client`.
+项目保留了常用的 `QdrantClient`、`AsyncQdrantClient` 和 Pydantic 模型，主要用于
+collection、point、查询、索引、别名和快照等数据操作。不包含 gRPC、本地内存模式和
+向量推理功能。
 
-## What's different from `qdrant-client`
+## 与 qdrant-client 的区别
 
-| | `qdrant-client` | `qdrant-http-client` |
+| 功能 | `qdrant-client` | `qdrant-http-client` |
 |---|---|---|
-| Transport | REST + gRPC | **REST only** (`httpx`) |
-| `numpy` | required | **not required** |
-| `grpcio` / `protobuf` | required | **not required** |
-| `portalocker` / `urllib3` | required | **not required** |
-| Local in-memory mode | supported | **not supported** (raises `ValueError`) |
-| `fastembed` / inference | optional | **not supported** |
-| Sync client | `QdrantClient` | `QdrantClient` |
-| Async client | `AsyncQdrantClient` | `AsyncQdrantClient` |
-| Models | pydantic (from OpenAPI) | pydantic (same generated models) |
+| 传输协议 | REST、gRPC | 仅 REST（`httpx`） |
+| 同步客户端 | `QdrantClient` | `QdrantClient` |
+| 异步客户端 | `AsyncQdrantClient` | `AsyncQdrantClient` |
+| Pydantic 模型 | 支持 | 支持 |
+| 本地内存模式 | 支持 | 不支持 |
+| gRPC、protobuf | 支持 | 不包含 |
+| numpy | 依赖 | 不依赖 |
+| fastembed、推理 | 可选 | 不支持 |
 
-Runtime dependencies: **`httpx`** and **`pydantic`** only.
+运行时只依赖 `httpx` 和 `pydantic`，要求 Python 3.12 及以上版本。
 
-## Install
+## 安装
 
 ```bash
 pip install qdrant-http-client
-# or
+```
+
+使用 uv：
+
+```bash
 uv add qdrant-http-client
 ```
 
-## Quick start
+## 基本用法
 
 ```python
 from qdrant_http_client import QdrantClient, models
@@ -40,7 +42,10 @@ client = QdrantClient(url="http://localhost:6333")
 
 client.create_collection(
     collection_name="my_collection",
-    vectors_config=models.VectorParams(size=768, distance=models.Distance.COSINE),
+    vectors_config=models.VectorParams(
+        size=4,
+        distance=models.Distance.COSINE,
+    ),
 )
 
 client.upsert(
@@ -50,103 +55,160 @@ client.upsert(
             id=1,
             vector=[0.1, 0.2, 0.3, 0.4],
             payload={"city": "London"},
-        ),
+        )
     ],
 )
 
-hits = client.query_points(
+result = client.query_points(
     collection_name="my_collection",
     query=[0.1, 0.2, 0.3, 0.4],
     query_filter=models.Filter(
-        must=[models.FieldCondition(key="city", match=models.MatchValue(value="London"))]
+        must=[
+            models.FieldCondition(
+                key="city",
+                match=models.MatchValue(value="London"),
+            )
+        ]
     ),
     limit=5,
 )
-for hit in hits.points:
-    print(hit.id, hit.score, hit.payload)
+
+for point in result.points:
+    print(point.id, point.score, point.payload)
+
+client.close()
 ```
 
-Async:
+## 异步客户端
 
 ```python
 import asyncio
+
 from qdrant_http_client import AsyncQdrantClient, models
 
-async def main():
+
+async def main() -> None:
     client = AsyncQdrantClient(url="http://localhost:6333")
-    await client.create_collection(
-        collection_name="my_collection",
-        vectors_config=models.VectorParams(size=4, distance=models.Distance.COSINE),
-    )
-    await client.upsert(
-        collection_name="my_collection",
-        points=[models.PointStruct(id=1, vector=[0.1, 0.2, 0.3, 0.4])],
-    )
-    await client.close()
+    try:
+        await client.upsert(
+            collection_name="my_collection",
+            points=[
+                models.PointStruct(
+                    id=1,
+                    vector=[0.1, 0.2, 0.3, 0.4],
+                )
+            ],
+        )
+    finally:
+        await client.close()
+
 
 asyncio.run(main())
 ```
 
-## Migrating from `qdrant-client`
+`AsyncQdrantClient.upload_points()` 和 `upload_collection()` 也需要使用 `await`。
 
-For the supported data-plane subset, change the import:
+## 从 qdrant-client 迁移
+
+对于本项目支持的数据操作，可以先替换导入路径：
 
 ```diff
 - from qdrant_client import QdrantClient, models
 + from qdrant_http_client import QdrantClient, models
 ```
 
-For the supported data operations, method names, signatures, model classes,
-filters and query requests remain compatible.
-The supported REST schema is Qdrant `1.18.x` and the adjacent compatible minor
-version. The schema version is independent of this package's version.
+常用数据操作的方法名、参数和模型尽量与官方客户端保持一致，但本项目不是完整的
+`qdrant-client` 替代品。当前模型和 REST 接口以 Qdrant 1.18.x 为基准，并兼容相邻
+minor 版本。
 
-Notes on unsupported features:
+以下功能不支持：
 
-- `location=":memory:"` / `path=...` (local mode) raise `ValueError`.
-- `prefer_grpc=True` / `grpc_options=...` raise `ValueError` (HTTP only).
-- `max_retries=3` configures the upload retry limit at client initialization;
-  `upload_points` and `upload_collection` may override it per call.
-- `upload_collection(...)` accepts `list`/iterables instead of numpy arrays.
-- `query_points(...)` query input accepts `list[float]` / `list[list[float]]` / `PointId` / model query objects
-  (no `numpy.ndarray`).
+- `location=":memory:"` 和 `path=...` 本地模式
+- `prefer_grpc=True` 和 `grpc_options=...`
+- numpy 数组输入
+- fastembed 和本地、云端推理
+- service、cluster、quotas 和 beta 管理接口
+- metrics、healthz、livez 和 readyz
 
-## API surface
+## 支持的操作
 
-The supported data-plane operations include:
+- Collection：创建、查询、更新、删除和存在性检查
+- Point：写入、读取、删除、滚动、计数和批量更新
+- Query：普通查询、批量查询、分组查询和距离矩阵
+- Payload：设置、覆盖、删除和清空
+- Vector：更新、删除和 named vector 管理
+- Index：创建和删除 payload index
+- Alias：创建、更新、删除和查询
+- Snapshot：collection、full storage 和 shard 快照操作
+- Collection optimization：查询优化进度
+- Upload：分批上传 point 或 vector 数据
 
-- **Collections**: `create_collection`, `get_collection`, `get_collections`, `update_collection`,
-  `delete_collection`, `collection_exists`, `recreate_collection`
-- **Points / search**: `upsert`, `query_points` (the current REST replacement for legacy `search`),
-  `query_batch_points`, `query_points_groups`, `retrieve`,
-  `scroll`, `count`, `facet`, `delete`, `set_payload`, `overwrite_payload`, `delete_payload`,
-  `clear_payload`, `update_vectors`, `delete_vectors`, `batch_update_points`
-- **Search matrix**: `search_matrix_pairs`, `search_matrix_offsets`
-- **Aliases**: `update_collection_aliases`, `get_collection_aliases`, `get_aliases`
-- **Snapshots**: collection / full / shard snapshot listing, creation, deletion, recovery
-- **Collection maintenance**: `get_optimizations`
-- **Uploads**: `upload_points` (batched with retry, `parallel>1` uses worker processes)
+当前搜索入口是 `query_points()`。它对应 Qdrant 的 `/points/query` 接口，可用于普通
+向量搜索、过滤查询、recommend、discover、hybrid query 和多阶段查询。
 
-## Authentication
+## 批量上传
 
 ```python
-# API key (Qdrant Cloud / API key auth)
-client = QdrantClient(url="https://xxx.cloud.qdrant.io", api_key="...")
+client = QdrantClient(
+    url="http://localhost:6333",
+    max_retries=3,
+)
 
-# Dynamic bearer token
-client = QdrantClient(url="...", auth_token_provider=lambda: get_token())
+client.upload_points(
+    collection_name="my_collection",
+    points=points,
+    batch_size=128,
+    parallel=2,
+    wait=True,
+)
 ```
 
-## Development
+`max_retries` 默认是 3，也可以在 `upload_points()` 或 `upload_collection()` 中单独设置。
+批量上传会检查 `vectors`、`ids` 和 `payload` 的数量是否一致。`parallel > 1` 使用多进程，
+不能与动态 `auth_token_provider` 同时使用。
+
+## 认证
+
+API key：
+
+```python
+client = QdrantClient(
+    url="https://example.cloud.qdrant.io",
+    api_key="your-api-key",
+)
+```
+
+动态 Bearer token：
+
+```python
+client = QdrantClient(
+    url="https://example.com",
+    auth_token_provider=get_token,
+)
+```
+
+异步 token provider 只能用于 `AsyncQdrantClient`。
+
+## 开发
+
+安装开发依赖：
 
 ```bash
 uv sync --extra dev
+```
+
+运行检查：
+
+```bash
 uv run pytest
+uv run ruff check qdrant_http_client tests
 uv build
 ```
 
-## License
+## 许可证
 
-Apache-2.0. This project is derived from [`qdrant-client`](https://github.com/qdrant/qdrant-client)
-(Apache-2.0): the pydantic models and the OpenAPI-generated REST endpoint code are redistributed
-with attribution under the same license. See `LICENSE`.
+使用 Apache-2.0 许可证。
+
+本项目基于 [qdrant-client](https://github.com/qdrant/qdrant-client) 的 Apache-2.0
+代码实现。Pydantic 模型和 OpenAPI REST 接口代码保留相同许可证和来源说明，详见
+`LICENSE`。
