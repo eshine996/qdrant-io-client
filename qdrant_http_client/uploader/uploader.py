@@ -1,6 +1,7 @@
 from abc import ABC
 from collections.abc import Generator, Iterable
 from itertools import islice
+from typing import cast
 
 from qdrant_http_client.conversions import common_types as types
 from qdrant_http_client.conversions.common_types import Record
@@ -53,14 +54,20 @@ class BaseUploader(Worker, ABC):
         batch_size: int,
     ) -> Iterable:
         if isinstance(vectors, dict):
-            named_vectors = {name: list(values) for name, values in vectors.items()}
+            named_vector_batches = cast(dict[str, list[list[float]]], vectors)
+            named_vectors: dict[str, list[list[float]]] = {
+                name: list(values) for name, values in named_vector_batches.items()
+            }
             lengths = {len(values) for values in named_vectors.values()}
             if len(lengths) > 1:
                 raise ValueError("named vector arrays must have the same length")
-            vector_items: Iterable[types.VectorStruct] = [
-                {name: values[index] for name, values in named_vectors.items()}
-                for index in range(next(iter(lengths), 0))
-            ]
+            named_vector_items: list[types.VectorStruct] = []
+            for index in range(next(iter(lengths), 0)):
+                point_vectors: dict[str, types.Vector] = {}
+                for name, values in named_vectors.items():
+                    point_vectors[name] = values[index]
+                named_vector_items.append(point_vectors)
+            vector_items: Iterable[types.VectorStruct] = named_vector_items
         else:
             vector_items = vectors
 
